@@ -49,6 +49,7 @@ Environment variables (see `.env.example`; production values in `deploy/env.prod
 |---|---|
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` | Bot credentials; the username (no `@`) is used to build login/link deep links |
 | `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_REPORT_MODEL` | Expense extraction model and report/insight model |
+| `GEMINI_FALLBACK_MODEL`, `GEMINI_PRIMARY_TIMEOUT_MS`, `GEMINI_FALLBACK_TIMEOUT_MS` | Optional. Bot resilience: on a 503/429/network error it retries once, then uses the fallback model (default `gemini-3.1-flash-lite`), then a local parser; a model that takes longer than the timeout (default 12 s) is abandoned |
 | `GROQ_API_KEY` | Voice transcription |
 | `DATABASE_URL` | PostgreSQL connection string |
 | `JWT_SECRET` | Signs access tokens; also keys the hashes of login codes and link tokens |

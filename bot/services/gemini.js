@@ -4,6 +4,91 @@ import jalaali from "jalaali-js";
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY ?? "");
 
+// ---- Resilience: Gemini regularly answers 503 "high demand" or stalls for 20-50 s. ----
+// Order: primary model -> (one quick retry, unless it timed out) -> fallback model -> caller's local parser.
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
+const RETRY_PAUSE_MS = 1_500;
+
+const envMs = (name, fallback) => {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+};
+
+export function isTimeoutError(error) {
+  return /aborted|timed? ?out|timeout/i.test(String(error?.message ?? ""));
+}
+
+export function isRetryableError(error) {
+  if (RETRYABLE_STATUS.has(Number(error?.status))) return true;
+  if (isTimeoutError(error)) return true;
+  // Network-level failures carry no HTTP status.
+  return error?.status == null && /fetch failed|network|ECONN|ETIMEDOUT|EAI_AGAIN|socket|ENOTFOUND/i.test(String(error?.message ?? ""));
+}
+
+const describeError = (error) => error?.status ?? String(error?.message ?? error).slice(0, 60);
+
+// `primary` and `fallback` are async functions that return a result or throw.
+export async function generateWithResilience({
+  primary,
+  fallback,
+  pauseMs = RETRY_PAUSE_MS,
+  sleepFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  log = (message) => console.warn(message),
+}) {
+  let lastError;
+
+  try {
+    return await primary();
+  } catch (error) {
+    if (!isRetryableError(error)) throw error;
+    lastError = error;
+    log(`[gemini] primary model failed (${describeError(error)})`);
+  }
+
+  // A timeout means the model is slow right now, so a second wait on it is rarely worth it.
+  if (!isTimeoutError(lastError)) {
+    await sleepFn(pauseMs);
+    try {
+      return await primary();
+    } catch (error) {
+      if (!isRetryableError(error)) throw error;
+      lastError = error;
+      log(`[gemini] primary model failed again (${describeError(error)})`);
+    }
+  }
+
+  if (fallback) {
+    try {
+      const result = await fallback();
+      log("[gemini] answered by the fallback model");
+      return result;
+    } catch (error) {
+      if (!isRetryableError(error)) throw error;
+      lastError = error;
+      log(`[gemini] fallback model failed (${describeError(error)})`);
+    }
+  }
+
+  throw lastError;
+}
+
+function generateContentResilient({ systemInstruction, generationConfig, prompt }) {
+  const primaryName = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+  // A different, equally fast model: the bigger ones (3.5/3.6-flash) often take 15-45 s, which defeats a fallback.
+  const fallbackName = process.env.GEMINI_FALLBACK_MODEL || "gemini-3.1-flash-lite";
+
+  const run = (model, config, timeout) =>
+    genAI.getGenerativeModel({ model, systemInstruction, generationConfig: config }, { timeout }).generateContent(prompt);
+
+  return generateWithResilience({
+    primary: () => run(primaryName, generationConfig, envMs("GEMINI_PRIMARY_TIMEOUT_MS", 12_000)),
+    fallback:
+      fallbackName && fallbackName !== primaryName
+        ? () => run(fallbackName, generationConfig, envMs("GEMINI_FALLBACK_TIMEOUT_MS", 12_000))
+        : null,
+  });
+}
+
 function getDates() {
   const today = tehranToday();
   const yesterday = new Date(today);
@@ -507,9 +592,19 @@ function extractFallbackAmount(message) {
   return wordAmounts.find(([pattern]) => pattern.test(message))?.[1] ?? null;
 }
 
+// "دیروز" / "پریروز" for the local parser; "امروز" or no day word means today (handled by the caller).
+function extractRelativeDay(message) {
+  const today = tehranToday();
+  const daysBack = /پریروز/.test(message) ? 2 : /دیروز/.test(message) ? 1 : 0;
+  if (!daysBack) return null;
+  const date = new Date(today);
+  date.setDate(today.getDate() - daysBack);
+  return date.toISOString().split("T")[0];
+}
+
 function buildFallbackExpense(message) {
   const amount = extractFallbackAmount(message);
-  const jalaliDate = extractJalaliDate(message);
+  const jalaliDate = extractJalaliDate(message) || extractRelativeDay(message);
   if (!amount) return null;
 
   const note = cleanExpenseName(message);
@@ -612,9 +707,7 @@ export async function normalizeVoiceTranscript(transcription) {
     };
   }
 
-  const model = genAI.getGenerativeModel({
-    model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
-    systemInstruction: `You clean up Persian speech-to-text output for an expense logging bot.
+  const voiceSystemInstruction = `You clean up Persian speech-to-text output for an expense logging bot.
 The transcript may contain background-noise mistakes, typos, homophones, wrong spacing, or malformed Persian words.
 Infer the most likely expense phrase only when enough evidence exists.
 Keep amounts exactly as intended. Convert obvious speech mistakes like "دومان" to "تومان" and "سد" to "صد".
@@ -624,15 +717,21 @@ Return only JSON.
 Output:
 {"ok":true,"corrected_text":"<clean Persian expense phrase>","reason":null}
 or
-{"ok":false,"corrected_text":null,"reason":"<short English reason>","user_message":"<clear Persian message for the user>"}`,
-    generationConfig: {
-      responseMimeType: "application/json",
-      temperature: 0.1,
-      maxOutputTokens: 160,
-    },
-  });
+{"ok":false,"corrected_text":null,"reason":"<short English reason>","user_message":"<clear Persian message for the user>"}`;
 
-  const result = await model.generateContent(`TRANSCRIPT: ${normalizedTranscript}`);
+  let result;
+  try {
+    result = await generateContentResilient({
+      systemInstruction: voiceSystemInstruction,
+      generationConfig: { responseMimeType: "application/json", temperature: 0.1, maxOutputTokens: 160 },
+      prompt: `TRANSCRIPT: ${normalizedTranscript}`,
+    });
+  } catch (error) {
+    if (!isRetryableError(error)) throw error;
+    // Gemini is unavailable: the Whisper text is usually fine, and extraction has its own fallback.
+    console.warn("[gemini] unavailable, using the raw voice transcript");
+    return { ok: true, corrected_text: normalizedTranscript, reason: null, raw_transcription: normalizedTranscript, ai_unavailable: true };
+  }
   const raw = result.response.text();
 
   try {
@@ -691,18 +790,23 @@ export async function extractExpense(userMessage) {
       .replace(/{{YESTERDAY_ISO}}/g, dates.YESTERDAY_ISO)
       .replace(/{{LAST_THURSDAY_ISO}}/g, dates.LAST_THURSDAY_ISO);
 
-  const model = genAI.getGenerativeModel({
-    model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
-    systemInstruction: replaceDates(SYSTEM_PROMPT),
-    generationConfig: {
-      responseMimeType: "application/json",
-      temperature: 0.1,
-      maxOutputTokens: 512,
-    },
-  });
-
   const prompt = `${replaceDates(FEW_SHOT_EXAMPLES)}\n\nUSER: ${normalizedMessage}\nASSISTANT:`;
-  const result = await model.generateContent(prompt);
+
+  let result;
+  try {
+    result = await generateContentResilient({
+      systemInstruction: replaceDates(SYSTEM_PROMPT),
+      generationConfig: { responseMimeType: "application/json", temperature: 0.1, maxOutputTokens: 512 },
+      prompt,
+    });
+  } catch (error) {
+    // Gemini is unavailable. If the message holds a readable amount the local parser can still build
+    // an expense; the user confirms it before anything is saved. Otherwise the caller shows its error.
+    const local = isRetryableError(error) ? buildFallbackExpense(normalizedMessage) : null;
+    if (!local) throw error;
+    console.warn("[gemini] unavailable, used the local parser for this message");
+    return { ...local, ai_unavailable: true };
+  }
   const raw = result.response.text();
 
   try {
