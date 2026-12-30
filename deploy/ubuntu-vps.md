@@ -127,6 +127,14 @@ sudo chown -R www-data:www-data /var/www/ai-money-journal
 
 `schema.sql` creates missing tables only. The files in `db/migrations/` alter existing tables and backfill account identities; they are idempotent, so running all of them on every deploy is safe. On a brand-new database they do nothing harmful.
 
+For on-server voice transcription (TinyASR, x86_64 Ubuntu 24.04), also run:
+
+```bash
+sudo bash asr/install.sh
+```
+
+It installs `ffmpeg` and Rust, builds the program into `/opt/tinyasr` and takes a few minutes. Without it the bot sends voice messages to Groq.
+
 ## 7. Configure Nginx
 
 ```bash

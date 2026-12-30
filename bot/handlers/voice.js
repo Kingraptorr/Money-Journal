@@ -1,4 +1,4 @@
-import { transcribeVoice } from "../services/whisper.js";
+import { transcribeVoice } from "../services/transcribe.js";
 import { normalizeVoiceTranscript } from "../services/gemini.js";
 import { processUserText, replyIfOverDailyLimit } from "./message.js";
 import { getUserState } from "../services/state.js";
@@ -42,9 +42,13 @@ export async function handleVoiceMessage(ctx) {
     }
 
     const audioBuffer = await response.arrayBuffer();
-    const transcription = normalizeTranscription(await transcribeVoice(audioBuffer, "audio/ogg"));
+    const startedAt = Date.now();
+    const result = await transcribeVoice(audioBuffer, "audio/ogg");
+    const transcription = normalizeTranscription(result.text);
 
     console.info("Voice transcription completed:", {
+      engine: result.engine,
+      ms: Date.now() - startedAt,
       length: transcription.length,
       preview: transcription.slice(0, 120),
     });

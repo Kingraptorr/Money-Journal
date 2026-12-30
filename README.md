@@ -3,7 +3,7 @@
 Persian-first personal expense journal. People log spending by chatting with a Telegram bot, then review it in a dashboard that runs both as a Telegram Mini App and as a standalone installable web app (PWA).
 
 - **Telegram bot** – text and voice expense entry, always confirmed before saving; debts and installments; daily reminders
-- **AI** – Gemini extracts structured expenses and writes reports; Groq Whisper transcribes voice
+- **AI** – Gemini extracts structured expenses and writes reports; voice is transcribed on the server by TinyASR, with Groq Whisper as the fallback
 - **Dashboard** – React + Vite, RTL Persian, Jalali dates; one codebase for the Mini App and the web app
 - **API** – Express, PostgreSQL, soft deletes
 - **Accounts** – Telegram login (inside Telegram or from the browser) and independent email + password accounts, which can be linked later
@@ -50,7 +50,8 @@ Environment variables (see `.env.example`; production values in `deploy/env.prod
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` | Bot credentials; the username (no `@`) is used to build login/link deep links |
 | `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_REPORT_MODEL` | Expense extraction model and report/insight model |
 | `GEMINI_FALLBACK_MODEL`, `GEMINI_PRIMARY_TIMEOUT_MS`, `GEMINI_FALLBACK_TIMEOUT_MS` | Optional. Bot resilience: on a 503/429/network error it retries once, then uses the fallback model (default `gemini-3.1-flash-lite`), then a local parser; a model that takes longer than the timeout (default 12 s) is abandoned |
-| `GROQ_API_KEY` | Voice transcription |
+| `GROQ_API_KEY` | Fallback voice transcription |
+| `TINYASR_DIR` | Optional. Where TinyASR is installed (default `/opt/tinyasr`; install with `sudo bash asr/install.sh`). Without it, voice goes to Groq |
 | `DATABASE_URL` | PostgreSQL connection string |
 | `JWT_SECRET` | Signs access tokens; also keys the hashes of login codes and link tokens |
 | `MINI_APP_URL`, `API_BASE_URL`, `VITE_API_BASE_URL` | Public URLs |

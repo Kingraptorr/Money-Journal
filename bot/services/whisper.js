@@ -3,7 +3,7 @@ import Groq from "groq-sdk";
 
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 
-export async function transcribeVoice(audioBuffer, mimeType = "audio/ogg") {
+export async function transcribeWithGroq(audioBuffer, mimeType = "audio/ogg") {
   const file = new File([audioBuffer], "voice.ogg", { type: mimeType });
   return groq.audio.transcriptions.create({
     file,
